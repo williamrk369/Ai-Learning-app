@@ -1,0 +1,32 @@
+services:
+  app:
+    build: .
+    image: recallmap:latest
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+    # No "ports:" here on purpose — the app is only reachable through Caddy
+    # on the private Docker network, never directly from the internet.
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"        # HTTP (needed for Let's Encrypt + redirect to HTTPS)
+      - "443:443"      # HTTPS
+      - "443:443/udp"  # HTTP/3
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data      # TLS certificates — keep this volume!
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
