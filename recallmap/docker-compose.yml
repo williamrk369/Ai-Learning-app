@@ -1,10 +1,50 @@
 services:
+  db:
+    # Postgres 17 with the pgvector extension preinstalled.
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: recallmap
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: recallmap
+    volumes:
+      - pgdata:/var/lib/postgresql/data # all app data — keep and back up this volume
+    # No "ports:" — only containers on this network can reach the database.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U recallmap -d recallmap"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Runs once on every `up`: applies any new files in drizzle/, then exits.
+  migrate:
+    build:
+      context: .
+      target: builder # the build stage still has drizzle-kit and the migration files
+    command: ["npx", "drizzle-kit", "migrate"]
+    environment:
+      DATABASE_URL: postgres://recallmap:${POSTGRES_PASSWORD}@db:5432/recallmap
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
   app:
     build: .
     image: recallmap:latest
     restart: unless-stopped
     environment:
       NODE_ENV: production
+      DATABASE_URL: postgres://recallmap:${POSTGRES_PASSWORD}@db:5432/recallmap
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in .env}
+      BETTER_AUTH_URL: https://${DOMAIN}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      SMTP_URL: ${SMTP_URL:?Set SMTP_URL in .env}
+      EMAIL_FROM: ${EMAIL_FROM:-RecallMap <no-reply@${DOMAIN}>}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully # never start on an old schema
     # No "ports:" here on purpose — the app is only reachable through Caddy
     # on the private Docker network, never directly from the internet.
     expose:
@@ -28,5 +68,6 @@ services:
       - caddy_config:/config
 
 volumes:
+  pgdata:
   caddy_data:
   caddy_config:

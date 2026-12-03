@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 export default function Home() {
   return (
     <main className="relative flex flex-1 flex-col items-center justify-center overflow-hidden px-6 py-16 sm:px-10">
@@ -24,8 +26,11 @@ export default function Home() {
         </p>
       </div>
 
-      <footer className="absolute bottom-6 text-xs text-black/50 dark:text-white/40">
-        © RecallMap
+      <footer className="absolute bottom-6 flex gap-4 text-xs text-black/50 dark:text-white/40">
+        <span>© RecallMap</span>
+        <Link href="/sign-in" className="underline-offset-4 hover:underline">
+          Sign in
+        </Link>
       </footer>
     </main>
   );

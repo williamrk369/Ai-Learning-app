@@ -1,7 +1,8 @@
 # Deploying RecallMap to a VPS
 
-This guide takes you from "no server" to `https://your-domain` serving the
-RecallMap page. Every command is explained. Do the steps in order.
+This guide takes you from "no server" to `https://your-domain` serving
+RecallMap, with sign-in and its database. Every command is explained. Do the
+steps in order.
 
 **How it fits together**
 
@@ -9,7 +10,8 @@ RecallMap page. Every command is explained. Do the steps in order.
 Browser ──HTTPS──▶ Caddy (ports 80/443, gets the certificate)
                      │  private Docker network
                      ▼
-                   app (Next.js on port 3000, not reachable from outside)
+                   app (Next.js on port 3000) ──▶ db (Postgres + pgvector)
+                   neither of these is reachable from outside
 ```
 
 Lines that start with `local$` run on **your own computer**. Lines that start
@@ -410,7 +412,16 @@ server$ cd ~/Ai-Learning-app/recallmap
 - The Next.js app, Dockerfile, `docker-compose.yml` and `Caddyfile` all live
   here.
 
-### Configure your domain
+### Configure the server (`.env`)
+
+First generate two random secrets (run it twice, copy each result):
+
+```bash
+server$ openssl rand -hex 32
+```
+
+- `openssl rand` prints cryptographically random bytes; `-hex 32` = 32 bytes
+  as 64 hex characters. Hex only, so it's safe inside a database URL.
 
 ```bash
 server$ cp .env.example .env
@@ -420,20 +431,58 @@ server$ cp .env.example .env
 server$ nano .env
 ```
 
-- Copies the example settings file, then opens it. Set:
+- Copies the example settings file, then opens it. Fill in:
 
 ```
 DOMAIN=yourdomain.com
 ACME_EMAIL=you@yourmail.com
+POSTGRES_PASSWORD=<first random value>
+BETTER_AUTH_SECRET=<second random value>
+SMTP_URL=smtps://USER:PASSWORD@smtp.yourprovider.com:465
+EMAIL_FROM=RecallMap <no-reply@yourdomain.com>
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
 ```
 
 - `DOMAIN` — the bare domain you pointed at the server in Step 7 (no
   `https://`, no `www`).
 - `ACME_EMAIL` — Let's Encrypt emails you here if a certificate is about to
   expire (normally Caddy renews it automatically, so you shouldn't get any).
+- `POSTGRES_PASSWORD` — the database password. Set it **before the first
+  launch**: Postgres stores it when it creates the database, and changing it
+  here later does not change it inside the database.
+- `BETTER_AUTH_SECRET` — signs session cookies and encrypts auth data.
+  Changing it signs everyone out.
+- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` — optional, see Step 9b.
+- `SMTP_URL` / `EMAIL_FROM` — how sign-in codes are emailed. Any SMTP service
+  works (your email host, a transactional email provider, or your own mail
+  server). Use the SMTP username/password your provider gives you; if the
+  password contains special characters like `@` or `/`, URL-encode them.
+  `EMAIL_FROM` should use your domain, and that domain needs the SPF/DKIM DNS
+  records your SMTP provider tells you to add, or codes land in spam.
 
-Save with Ctrl+O, Enter, Ctrl+X. `.env` is git-ignored, so it never ends up
-in the repo.
+Save with Ctrl+O, Enter, Ctrl+X.
+
+```bash
+server$ chmod 600 .env
+```
+
+- Makes `.env` readable only by you (it holds secrets). It's git-ignored, so
+  it never ends up in the repo.
+
+### Step 9b — Google sign-in (optional)
+
+Without these values the "Continue with Google" button is simply hidden.
+
+1. Go to **console.cloud.google.com** → create a project (e.g. "RecallMap").
+2. **APIs & Services → OAuth consent screen**: user type **External**, app
+   name, support email, your domain. Publish the app when you're ready for
+   other people to sign in.
+3. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
+   - Application type: **Web application**
+   - Authorized JavaScript origin: `https://yourdomain.com`
+   - Authorized redirect URI: `https://yourdomain.com/api/auth/callback/google`
+4. Copy the **Client ID** and **Client secret** into `.env`.
 
 ---
 
@@ -444,7 +493,9 @@ server$ docker compose up -d --build
 ```
 
 - `docker compose` reads `docker-compose.yml`.
-- `up` creates and starts both services (`app` and `caddy`).
+- `up` starts everything in order: `db` (Postgres) → `migrate` (creates or
+  updates the database tables, then exits) → `app` → `caddy`. The app only
+  starts if the migration succeeded.
 - `--build` builds the app image from the `Dockerfile` first (takes ~1–2 min
   the first time).
 - `-d` = detached: runs in the background so you get your terminal back.
@@ -453,7 +504,8 @@ server$ docker compose up -d --build
 server$ docker compose ps
 ```
 
-- Lists the containers. Both should be `running` / `Up`.
+- Lists the containers. `db`, `app` and `caddy` should be `Up`; `migrate`
+  should show `Exited (0)` (finished successfully).
 
 ```bash
 server$ docker compose logs -f caddy
@@ -464,7 +516,9 @@ server$ docker compose logs -f caddy
   (the containers keep running).
 
 Open `https://yourdomain.com` on your phone. You should see the Coming-soon
-page with a padlock. `http://` and `www.` addresses redirect to it.
+page with a padlock. `http://` and `www.` addresses redirect to it. Tap
+**Sign in**, enter your email, and type the code you receive. You should land
+on `/dashboard`.
 
 The `restart: unless-stopped` setting means both containers come back
 automatically after a reboot or crash.
@@ -485,8 +539,9 @@ server$ cd ~/Ai-Learning-app && git pull
 server$ cd recallmap && docker compose up -d --build
 ```
 
-- Rebuilds the app image and replaces the running container. Caddy keeps its
-  certificates (they're stored in the `caddy_data` volume).
+- Rebuilds the app image, applies any new database migrations, and replaces
+  the running container. Your data (`pgdata` volume) and Caddy's certificates
+  (`caddy_data` volume) are kept.
 
 ```bash
 server$ docker image prune -f
@@ -497,20 +552,50 @@ server$ docker image prune -f
 
 ---
 
+## Back up the database
+
+All user data lives in the `pgdata` Docker volume. Back it up regularly:
+
+```bash
+server$ docker compose exec -T db pg_dump -U recallmap -Fc recallmap > ~/recallmap-$(date +%F).dump
+```
+
+- `docker compose exec -T db` runs a command inside the `db` container (`-T`:
+  no terminal, so the output can be saved to a file).
+- `pg_dump -Fc` exports the whole database in Postgres's compressed format.
+- `> ~/recallmap-2026-12-03.dump` saves it in your home folder, dated.
+
+Copy it off the server (a backup on the same disk isn't a backup):
+
+```bash
+local$ scp deploy@SERVER_IP:~/recallmap-*.dump .
+```
+
+- `scp` copies files over SSH, here from the server to the current folder.
+
+Restore (replaces current data):
+
+```bash
+server$ docker compose exec -T db pg_restore -U recallmap -d recallmap --clean --if-exists < ~/recallmap-YYYY-MM-DD.dump
+```
+
+---
+
 ## Useful commands
 
 | Command | What it does |
 | ------- | ------------ |
 | `docker compose logs -f app` | Follow the Next.js logs |
+| `docker compose exec db psql -U recallmap` | Open a SQL prompt on the database (`\q` to quit) |
 | `docker compose restart caddy` | Restart Caddy (e.g. after editing `Caddyfile`) |
 | `docker compose down` | Stop and remove the containers (volumes/certs are kept) |
 | `df -h` | Free disk space |
 | `htop` | Live CPU/RAM usage (`sudo apt install htop`) |
 
 **Never run `docker compose down -v`** unless you mean it: `-v` deletes the
-volumes, including the certificates. Let's Encrypt limits how many
-certificates you can get per week, so re-issuing too often can lock you out
-for days.
+volumes, which means **the whole database (every user and their data)** and
+the certificates. Let's Encrypt also limits how many certificates you can get
+per week, so re-issuing too often can lock you out for days.
 
 ---
 
@@ -531,6 +616,19 @@ for days.
 - Use your provider's web **console** (in its dashboard) to log in and fix
   `/etc/ssh/sshd_config.d/99-hardening.conf` or `ufw` rules.
 
-**Site shows "502 Bad Gateway"**
-- The app container isn't running: `docker compose ps` and
-  `docker compose logs app`.
+**Site shows "502 Bad Gateway" / `app` keeps restarting**
+- Check `docker compose logs app`. `Invalid environment variables` lists
+  exactly which `.env` value is missing or malformed: fix it, then
+  `docker compose up -d`.
+
+**`app` never starts, `migrate` shows `Exited (1)`**
+- `docker compose logs migrate`. `password authentication failed` usually
+  means `POSTGRES_PASSWORD` was changed after the first launch (see Step 9).
+
+**Sign-in code email never arrives**
+- `docker compose logs app | grep -i "send sign-in code"` shows SMTP errors.
+- Check the spam folder, and your domain's SPF/DKIM records.
+
+**Google says `redirect_uri_mismatch`**
+- The redirect URI in Google Cloud must be exactly
+  `https://yourdomain.com/api/auth/callback/google`.

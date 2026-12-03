@@ -6,7 +6,11 @@
 # Main site: Caddy gets and renews the HTTPS certificate automatically
 {$DOMAIN} {
 	encode zstd gzip
-	reverse_proxy app:3000
+	reverse_proxy app:3000 {
+		# Replace anything the client sent with the real client IP
+		# (Better Auth rate-limits per IP using this header).
+		header_up X-Forwarded-For {remote_host}
+	}
 }
 
 # Redirect www to the bare domain

@@ -7,14 +7,17 @@ this Next.js version differs from training data, so check `node_modules/next/dis
 - **Next.js (App Router) + TypeScript `strict`** — server components by default; strict mode catches null/undefined bugs at compile time.
 - **Tailwind CSS v4** — styles in class names, theme tokens in `src/app/globals.css`.
 - **Postgres + Drizzle ORM + pgvector** — one database for relational data and embeddings, so we don't run a separate vector DB.
-- **Docker on our own VPS** — `Dockerfile` (standalone output) + `docker-compose.yml` (app + Caddy for HTTPS). See `recallmap/DEPLOY.md`.
-- Drizzle, pgvector and zod are the chosen stack but not installed yet. Add them when the first feature needs them.
+- **Docker on our own VPS** — `Dockerfile` (standalone output) + `docker-compose.yml` (Postgres, migrations, app, Caddy for HTTPS). See `recallmap/DEPLOY.md`.
+- **Better Auth**: Google sign-in and email one-time codes, with sessions in Postgres. See `recallmap/AUTH.md`.
 
 ## Folder conventions (`recallmap/`)
 - `src/app/` — routes, layouts and route handlers (`route.ts`). Keep them thin and put logic in `lib/`.
 - `src/components/` — reusable UI. Mark a component `"use client"` only when it needs browser state or events.
-- `src/lib/` — server logic. `lib/external.ts` is the only file that calls outside APIs; `lib/ai/` holds AI features; `lib/env.ts` holds validated env vars.
+- `src/lib/` — server logic: `env.ts` (validated env), `auth.ts` and `session.ts` (`requireSession()`), `email.ts`.
+  `lib/external.ts` (planned) is the only file that calls outside APIs; `lib/ai/` holds AI features.
 - `src/db/` — `schema.ts` (Drizzle tables, including `vector` columns) and `index.ts` (client). Migrations go in `drizzle/`.
+  New user-owned tables reference `user.id` with `onDelete: "cascade"`, so deleting a user deletes their data.
+- Protected pages, route handlers and server actions call `requireSession()`. `src/proxy.ts` only checks that the cookie exists.
 - Server-only modules start with `import "server-only"`, so the build fails if client code imports them.
 
 ## Rules (and why)
@@ -39,11 +42,10 @@ npm run dev                 # dev server on http://localhost:3000
 npm run build               # production build (also type-checks)
 npm run lint                # ESLint
 npx tsc --noEmit            # type-check only
-docker compose up -d --build   # build and run app + Caddy (needs .env)
-docker compose logs -f app     # follow app logs
-# Once Drizzle is added:
-npx drizzle-kit generate    # create a migration from src/db/schema.ts
-npx drizzle-kit migrate     # apply migrations
+docker compose up -d --build   # production stack: db → migrate → app → Caddy (needs .env)
+docker compose -f docker-compose.dev.yml up -d   # local Postgres + Mailpit
+npm run db:generate         # create a migration from src/db/schema.ts (commit it)
+npm run db:migrate          # apply migrations (prod runs them on `docker compose up`)
 ```
 
 ## Before finishing a change

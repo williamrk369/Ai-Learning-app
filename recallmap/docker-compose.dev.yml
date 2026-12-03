@@ -1,0 +1,30 @@
+# Local development only: Postgres on 127.0.0.1:5432 and Mailpit, a local inbox that
+# catches every email the app sends (web UI: http://localhost:8025).
+#   docker compose -f docker-compose.dev.yml up -d
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: recallmap
+      POSTGRES_PASSWORD: recallmap
+      POSTGRES_DB: recallmap
+    ports:
+      - "127.0.0.1:5432:5432" # localhost only, never 0.0.0.0
+    volumes:
+      - pgdata_dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U recallmap -d recallmap"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1025:1025" # SMTP
+      - "127.0.0.1:8025:8025" # web inbox
+
+volumes:
+  pgdata_dev:

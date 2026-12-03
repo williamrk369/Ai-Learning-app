@@ -1,25 +1,33 @@
 # RecallMap
 
-Next.js (App Router) + TypeScript + Tailwind CSS. Currently a "Coming soon" page.
+Next.js (App Router) + TypeScript + Tailwind CSS, Postgres (pgvector) with Drizzle ORM, and
+Better Auth (Google + email one-time code). Pages: `/` (coming soon), `/sign-in`, `/dashboard`
+(protected).
 
 ## Develop locally
 
 ```bash
+docker compose -f docker-compose.dev.yml up -d   # Postgres :5432 + Mailpit (inbox at http://localhost:8025)
+cp .env.example .env    # replace its contents with the "Local development" block at the bottom
 npm install
-npm run dev
+npm run db:migrate                                # create tables
+npm run dev                                       # http://localhost:3000
 ```
 
-Open http://localhost:3000.
+Sign-in codes show up in Mailpit (or in the terminal if `SMTP_URL` is unset).
+For Google sign-in locally, add `http://localhost:3000/api/auth/callback/google` as a redirect URI.
 
-## Run with Docker (production-like)
+## Database changes
+
+Edit `src/db/schema.ts`, then:
 
 ```bash
-cp .env.example .env   # set DOMAIN and ACME_EMAIL
-docker compose up -d --build
+npm run db:generate   # writes a migration to drizzle/; commit it
+npm run db:migrate    # applies it locally (production applies it automatically on deploy)
 ```
 
-- `Dockerfile` — multi-stage build using Next.js `output: "standalone"`, runs as a non-root user.
-- `docker-compose.yml` — the app plus Caddy, which terminates HTTPS with automatic Let's Encrypt certificates.
-- `Caddyfile` — reverse proxy to the app, `www` → bare-domain redirect.
+## Production
 
-See **[DEPLOY.md](./DEPLOY.md)** for the full step-by-step VPS setup (SSH keys, firewall, DNS, Docker, deploy).
+`docker compose up -d --build` runs Postgres → migrations → app → Caddy (HTTPS).
+See **[DEPLOY.md](./DEPLOY.md)** for the step-by-step VPS setup and **[AUTH.md](./AUTH.md)**
+for how sign-in and sessions work and where user data lives.
